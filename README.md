@@ -74,21 +74,56 @@ app/src/main/java/com/foxmotorspares/app/
 
 This project was generated outside of Android Studio (no Android SDK is
 available in the generation environment), so it has **not** been
-compiled yet. To build it:
+compiled yet — the code has only been checked statically (import/syntax
+review). The Gradle wrapper (`gradlew`, `gradlew.bat`,
+`gradle/wrapper/gradle-wrapper.jar`) is included, so no separate wrapper
+generation step is needed. To build it:
 
 1. Install [Android Studio](https://developer.android.com/studio)
    (Koala or newer) — it bundles a compatible JDK and the Gradle/AGP
    tooling.
 2. Open this project folder in Android Studio (**File ▸ Open**).
-3. Let Android Studio sync Gradle — it will generate the Gradle wrapper
-   jar automatically and download the Android SDK platform 34 /
-   build-tools if you don't already have them installed.
+3. Let Android Studio sync Gradle — it will download the Android SDK
+   platform 34 / build-tools if you don't already have them installed.
 4. Run on a device or emulator (**Run ▸ Run 'app'**), or build a signed
    APK/AAB via **Build ▸ Generate Signed App Bundle / APK** when you're
    ready to distribute it.
 
 No API keys, backend, or network configuration is required — the app is
 fully self-contained and offline.
+
+## Pushing to GitHub
+
+The project is ready to become a git repo as-is (a `.gitignore` is
+already included, and it excludes `local.properties`, build output,
+and IDE files — no secrets are present anywhere). From this folder:
+
+```sh
+git init
+git add .
+git commit -m "Initial commit: Fox Motor Spares offline app"
+git branch -M main
+git remote add origin https://github.com/<your-username>/<your-repo>.git
+git push -u origin main
+```
+
+## About PWABuilder / progressive web apps
+
+[PWABuilder](https://www.pwabuilder.com/) packages an existing
+**website** (one with a web app manifest and service worker) into
+installable app bundles for Android, iOS and Windows. This project is
+a **native Android app** (Kotlin + Jetpack Compose) — there's no
+website, HTML/JS front-end, or service worker for PWABuilder to point
+at, so it isn't compatible with this codebase. It doesn't need to be —
+the native app already builds directly to an installable APK/AAB via
+Android Studio, and can be published to the Play Store or side-loaded
+as-is.
+
+A browser-based PWA version of this app (installable from a website,
+also usable on iOS/desktop) would be a separate project built with
+web technology (HTML/CSS/JS, a service worker for offline caching, and
+IndexedDB instead of Room for local storage) — not a conversion of this
+Kotlin code, but a parallel implementation of the same features.
 
 ## Notes / possible next steps
 
