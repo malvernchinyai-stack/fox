@@ -47,6 +47,15 @@
     });
   }
 
+  // Keeps a name usable as a filename across Windows/Mac/Linux/Android by
+  // stripping characters those filesystems reject, and collapsing whitespace.
+  function sanitizeForFilename(text) {
+    return String(text || "")
+      .replace(/[\\/:*?"<>|]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   function money(amount, symbol) {
     const n = Number(amount) || 0;
     const sign = n < 0 ? "-" : "";
@@ -303,8 +312,12 @@
     setText(doc, 9, BRAND_SILVER, false);
     doc.text(`Thank you for choosing ${settings.companyName || "us"}!`, PAGE_WIDTH / 2, footerY, { align: "center" });
 
+    // Saved filename leads with the client's name, followed by the document
+    // number (e.g. "Takudzwa Moyo Transport - QT-0001.pdf"), so files are
+    // easy to find/sort by customer once several have piled up in Downloads.
+    const clientName = sanitizeForFilename((customer && customer.name) || "Walk-in Customer");
     const safeNumber = String(docNumber || "").replace(/[^A-Za-z0-9-]/g, "_");
-    const fileName = `${fileNamePrefix}_${safeNumber}.pdf`;
+    const fileName = `${clientName} - ${safeNumber}.pdf`;
     doc.save(fileName);
     return fileName;
   }
