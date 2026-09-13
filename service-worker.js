@@ -1,6 +1,6 @@
 // Fox Motor Spares — offline-first service worker.
 // Bump CACHE_VERSION whenever any cached file changes so clients pick up the update.
-const CACHE_VERSION = "fox-spares-v2";
+const CACHE_VERSION = "fox-spares-v3";
 const APP_SHELL = [
   "./",
   "./index.html",

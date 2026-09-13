@@ -123,14 +123,23 @@ const DEFAULT_SETTINGS = {
   currencySymbol: "US$",
   defaultTaxRatePercent: 0,
   quotationValidityDays: 14,
-  invoiceDueDays: 7
+  invoiceDueDays: 7,
+  // Branding / payment details — all optional, shown on PDFs when filled in.
+  logoDataUrl: null,
+  bankName: "",
+  accountName: "",
+  accountNumber: "",
+  branchName: "",
+  terms: ""
 };
 
 const Repo = {
   // ---- Company settings ----
   async getSettings() {
     const existing = await getById("companySettings", 1);
-    if (existing) return existing;
+    // Merge over the defaults so a settings record saved before a new field
+    // (e.g. bankName) existed still comes back with a sensible value for it.
+    if (existing) return { ...DEFAULT_SETTINGS, ...existing };
     await put("companySettings", DEFAULT_SETTINGS);
     return DEFAULT_SETTINGS;
   },
@@ -152,6 +161,18 @@ const Repo = {
   },
   deleteCustomer(id) {
     return remove("customers", id);
+  },
+  // Used by the quotation/invoice editors so a client's name can be typed
+  // directly instead of requiring a trip to the Customers screen first:
+  // matches an existing customer by name (case-insensitive), or creates a
+  // bare-bones one on the fly.
+  async findOrCreateCustomerByName(name) {
+    const trimmed = (name || "").trim();
+    if (!trimmed) return null;
+    const all = await getAll("customers");
+    const match = all.find((c) => (c.name || "").trim().toLowerCase() === trimmed.toLowerCase());
+    if (match) return match.id;
+    return put("customers", { name: trimmed, phone: "", email: "", address: "", notes: "" });
   },
 
   // ---- Items / inventory ----

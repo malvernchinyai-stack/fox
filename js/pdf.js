@@ -15,17 +15,36 @@
   const DIVIDER = [0xe0, 0xe0, 0xe0];
   const WHITE = [0xff, 0xff, 0xff];
 
-  let logoImagePromise = null;
-  function loadLogoImage() {
-    if (!logoImagePromise) {
-      logoImagePromise = new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = () => resolve(null);
-        img.src = "images/logo-pdf.png";
-      });
-    }
-    return logoImagePromise;
+  // Loads the logo to embed (a custom one from Settings, or the bundled
+  // default) and draws it onto an offscreen canvas — flattened onto a white
+  // background (the source may have transparency) and capped to a sane
+  // width, so a large photo uploaded as a "logo" doesn't bloat the PDF the
+  // way embedding it at full resolution would. Reloaded fresh each call
+  // (not cached) since the logo can change in Settings between exports.
+  function loadLogoAsset(src) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxW = 500;
+          const scale = img.width > maxW ? maxW / img.width : 1;
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = "#FFFFFF";
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve({ canvas, width: w, height: h });
+        } catch (e) {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = src;
+    });
   }
 
   function money(amount, symbol) {
@@ -57,6 +76,17 @@
     doc.rect(x, y, w, h, "F");
   }
 
+  // Starts a fresh page (no repeated header — these are trailing/summary
+  // sections, not the line-items table) if the given block won't fit above
+  // the footer, returning the (possibly reset) y to draw at.
+  function ensureRoom(doc, y, neededHeight) {
+    if (y + neededHeight > PAGE_HEIGHT - 60) {
+      doc.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
+      return MARGIN;
+    }
+    return y;
+  }
+
   function drawTableHeader(doc, y, colDesc, colQty, colPrice, colTotal) {
     fillRect(doc, MARGIN, y, PAGE_WIDTH - 2 * MARGIN, 22, BRAND_BLACK);
     setText(doc, 9.5, WHITE, true);
@@ -81,12 +111,13 @@
     let y = MARGIN;
 
     // ---- Header: logo + company details ----
-    const logo = await loadLogoImage();
+    const logoSrc = (settings.logoDataUrl && settings.logoDataUrl.trim()) || "images/logo-pdf.png";
+    const logo = await loadLogoAsset(logoSrc);
     if (logo && logo.width && logo.height) {
       const logoHeight = 56;
       const logoWidth = logoHeight * (logo.width / logo.height);
       try {
-        doc.addImage(logo, "PNG", MARGIN, y, logoWidth, logoHeight);
+        doc.addImage(logo.canvas, "PNG", MARGIN, y, logoWidth, logoHeight);
       } catch (e) {
         // If the image can't be embedded (e.g. unsupported format), skip it silently.
       }
@@ -213,6 +244,7 @@
 
     // ---- Notes ----
     if (notes && notes.trim()) {
+      y = ensureRoom(doc, y, 32 + 15 + 14);
       y += 32;
       setText(doc, 9, BRAND_SILVER, true);
       doc.text("NOTES", MARGIN, y, { align: "left" });
@@ -220,12 +252,52 @@
       setText(doc, 10, BRAND_BLACK, false);
       const wrapped = doc.splitTextToSize(notes, PAGE_WIDTH - 2 * MARGIN);
       for (const w of wrapped) {
+        y = ensureRoom(doc, y, 14);
         doc.text(w, MARGIN, y, { align: "left" });
         y += 14;
       }
     }
 
+    // ---- Payment Details (bank details from Settings, only if filled in) ----
+    const hasBankDetails = settings.bankName || settings.accountName || settings.accountNumber || settings.branchName;
+    if (hasBankDetails) {
+      y = ensureRoom(doc, y, 32 + 15 + 14);
+      y += 32;
+      setText(doc, 9, BRAND_SILVER, true);
+      doc.text("PAYMENT DETAILS", MARGIN, y, { align: "left" });
+      y += 15;
+      setText(doc, 10, BRAND_BLACK, false);
+      const bankLines = [
+        settings.bankName ? `Bank: ${settings.bankName}` : null,
+        settings.accountName ? `Account Name: ${settings.accountName}` : null,
+        settings.accountNumber ? `Account Number: ${settings.accountNumber}` : null,
+        settings.branchName ? `Branch: ${settings.branchName}` : null
+      ].filter(Boolean);
+      for (const line of bankLines) {
+        y = ensureRoom(doc, y, 14);
+        doc.text(line, MARGIN, y, { align: "left" });
+        y += 14;
+      }
+    }
+
+    // ---- Terms & Conditions (from Settings, only if filled in) ----
+    if (settings.terms && settings.terms.trim()) {
+      y = ensureRoom(doc, y, 32 + 15 + 13);
+      y += 32;
+      setText(doc, 9, BRAND_SILVER, true);
+      doc.text("TERMS & CONDITIONS", MARGIN, y, { align: "left" });
+      y += 15;
+      setText(doc, 9.5, BRAND_BLACK, false);
+      const wrapped = doc.splitTextToSize(settings.terms.trim(), PAGE_WIDTH - 2 * MARGIN);
+      for (const w of wrapped) {
+        y = ensureRoom(doc, y, 13);
+        doc.text(w, MARGIN, y, { align: "left" });
+        y += 13;
+      }
+    }
+
     // ---- Footer ----
+    y = ensureRoom(doc, y, 40); // keep the thank-you line from overlapping trailing content
     const footerY = PAGE_HEIGHT - 40;
     drawLine(doc, MARGIN, footerY - 14, PAGE_WIDTH - MARGIN, footerY - 14, DIVIDER, 0.75);
     setText(doc, 9, BRAND_SILVER, false);

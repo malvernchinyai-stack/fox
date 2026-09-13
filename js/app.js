@@ -42,6 +42,68 @@
   }
   backBtn.addEventListener("click", () => history.back());
 
+  // Applies a custom uploaded logo (Settings) to the in-app header, falling
+  // back to the bundled brand logo. loadSettings() is a drop-in replacement
+  // for Repo.getSettings() that also keeps the header logo in sync.
+  function applyLogo(settings) {
+    topbarLogo.src = settings.logoDataUrl || "images/logo.png";
+  }
+  async function loadSettings() {
+    const settings = await Repo.getSettings();
+    applyLogo(settings);
+    return settings;
+  }
+
+  // ------------------------------------------------------------------
+  // Client-name typeahead — lets a quotation/invoice be started by typing a
+  // client's name directly, without a separate trip to the Customers screen
+  // first. Matches existing customers as you type; an unmatched name is
+  // created automatically when the document is saved.
+  // ------------------------------------------------------------------
+  function customerPickerHtml(id, currentName) {
+    return `
+      <div class="field field-relative">
+        <label>Client Name *</label>
+        <input id="${id}" autocomplete="off" placeholder="Type a client's name…" value="${esc(currentName || "")}" />
+        <div class="dropdown-list" id="${id}-list" hidden></div>
+      </div>
+    `;
+  }
+  function wireCustomerPicker(inputId, customers, state, onChange) {
+    const input = document.getElementById(inputId);
+    const list = document.getElementById(inputId + "-list");
+    function showMatches() {
+      const q = input.value.trim().toLowerCase();
+      const matches = q ? customers.filter((c) => c.name.toLowerCase().includes(q)) : customers;
+      if (!matches.length) { list.hidden = true; return; }
+      list.innerHTML = matches.slice(0, 8).map((c) => `
+        <div class="dd-item" data-id="${c.id}">${esc(c.name)}${c.phone ? ` <span style="color:var(--fox-silver);font-size:12px">· ${esc(c.phone)}</span>` : ""}</div>
+      `).join("");
+      list.hidden = false;
+    }
+    input.addEventListener("input", () => {
+      state.customerId = null;
+      state.customerName = input.value;
+      showMatches();
+      onChange();
+    });
+    input.addEventListener("focus", showMatches);
+    input.addEventListener("blur", () => { setTimeout(() => { list.hidden = true; }, 150); });
+    list.addEventListener("mousedown", (e) => {
+      const item = e.target.closest(".dd-item");
+      if (!item) return;
+      const id = Number(item.getAttribute("data-id"));
+      const c = customers.find((x) => x.id === id);
+      if (c) {
+        state.customerId = c.id;
+        state.customerName = c.name;
+        input.value = c.name;
+        list.hidden = true;
+        onChange();
+      }
+    });
+  }
+
   function showToast(msg) {
     const toast = document.getElementById("toast");
     toast.textContent = msg;
@@ -147,7 +209,7 @@
     setTopbar({ title: "Fox Motor Spares", showBack: false, showLogo: true,
       actionsHtml: `<button class="icon-btn" id="settings-btn" aria-label="Settings">⚙️</button>` });
 
-    const [settings, stats] = await Promise.all([Repo.getSettings(), Repo.dashboardStats()]);
+    const [settings, stats] = await Promise.all([loadSettings(), Repo.dashboardStats()]);
     CURRENCY = settings.currencySymbol;
 
     app.innerHTML = `
@@ -449,20 +511,23 @@
 
   async function quotationEditScreen(quotationId) {
     setTopbar({ title: quotationId ? "Edit Quotation" : "New Quotation", showBack: true, showLogo: false });
-    const [customers, inventoryItems, settings] = await Promise.all([Repo.listCustomers(), Repo.listItems(), Repo.getSettings()]);
+    const [customers, inventoryItems, settings] = await Promise.all([Repo.listCustomers(), Repo.listItems(), loadSettings()]);
     CURRENCY = settings.currencySymbol;
 
-    let quoteNumber, customerId = null, taxRatePercent = settings.defaultTaxRatePercent || 0, notes = "";
+    let quoteNumber, taxRatePercent = settings.defaultTaxRatePercent || 0, notes = "";
     let lines = [{ description: "", quantity: 1, unitPrice: 0, itemId: null }];
+    const custState = { customerId: null, customerName: "" };
 
     if (quotationId) {
       const existing = await Repo.getQuotation(quotationId);
       if (existing) {
         quoteNumber = existing.quotation.quoteNumber;
-        customerId = existing.quotation.customerId;
+        custState.customerId = existing.quotation.customerId;
         taxRatePercent = existing.quotation.taxRatePercent;
         notes = existing.quotation.notes;
         lines = existing.lineItems.length ? existing.lineItems.map((l) => ({ ...l })) : lines;
+        const cust = await Repo.getCustomer(custState.customerId);
+        custState.customerName = cust ? cust.name : "";
       }
     } else {
       quoteNumber = await Repo.nextQuoteNumber();
@@ -479,7 +544,7 @@
         ${taxRatePercent > 0 ? `<div class="totals-row"><span>Tax</span><span>${money(t.taxAmount)}</span></div>` : ""}
         <div class="totals-row emphasize"><span>Total</span><span>${money(t.total)}</span></div>
       `;
-      document.getElementById("save-btn").disabled = !(customerId && lines.some((l) => l.description.trim()));
+      document.getElementById("save-btn").disabled = !(custState.customerName.trim() && lines.some((l) => l.description.trim()));
     }
 
     function renderLines() {
@@ -493,13 +558,7 @@
 
     app.innerHTML = `
       <p style="color:var(--fox-orange);font-weight:700">Quote #${esc(quoteNumber || "")}</p>
-      <div class="field">
-        <label>Customer *</label>
-        <select id="f-customer">
-          <option value="">${customers.length ? "Select customer" : "Add a customer first"}</option>
-          ${customers.map((c) => `<option value="${c.id}" ${c.id === customerId ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
-        </select>
-      </div>
+      ${customerPickerHtml("f-customer", custState.customerName)}
 
       <div class="section-title">Line Items</div>
       <div id="lines-box"></div>
@@ -514,8 +573,8 @@
     `;
     renderLines();
     renderTotals();
+    wireCustomerPicker("f-customer", customers, custState, renderTotals);
 
-    document.getElementById("f-customer").addEventListener("change", (e) => { customerId = Number(e.target.value) || null; renderTotals(); });
     document.getElementById("f-tax").addEventListener("input", (e) => { taxRatePercent = parseFloat(e.target.value) || 0; renderTotals(); });
     document.getElementById("f-notes").addEventListener("input", (e) => { notes = e.target.value; });
     document.getElementById("add-line-btn").addEventListener("click", () => {
@@ -526,7 +585,11 @@
     document.getElementById("save-btn").addEventListener("click", async () => {
       const validLines = lines.filter((l) => l.description.trim() && l.quantity > 0)
         .map((l) => ({ ...l, lineTotal: l.quantity * l.unitPrice }));
-      if (!customerId || !validLines.length) return;
+      const clientName = custState.customerName.trim();
+      if (!clientName || !validLines.length) return;
+      // A picked existing customer keeps its id; a freshly-typed name is
+      // matched to an existing customer or created on the fly.
+      const customerId = custState.customerId || await Repo.findOrCreateCustomerByName(clientName);
       const t = computeTotals(validLines.map((l) => l.quantity * l.unitPrice), taxRatePercent);
       const quotation = {
         id: quotationId || undefined,
@@ -555,7 +618,7 @@
 
   route("/quotations/:id", async ({ id }) => {
     const quotationId = Number(id);
-    const [existing, settings] = await Promise.all([Repo.getQuotation(quotationId), Repo.getSettings()]);
+    const [existing, settings] = await Promise.all([Repo.getQuotation(quotationId), loadSettings()]);
     if (!existing) return navigate("/quotations");
     const customer = await Repo.getCustomer(existing.quotation.customerId);
     CURRENCY = settings.currencySymbol;
@@ -667,23 +730,26 @@
 
   async function invoiceEditScreen(invoiceId) {
     setTopbar({ title: invoiceId ? "Edit Invoice" : "New Invoice", showBack: true, showLogo: false });
-    const [customers, inventoryItems, settings] = await Promise.all([Repo.listCustomers(), Repo.listItems(), Repo.getSettings()]);
+    const [customers, inventoryItems, settings] = await Promise.all([Repo.listCustomers(), Repo.listItems(), loadSettings()]);
     CURRENCY = settings.currencySymbol;
 
-    let invoiceNumber, customerId = null, taxRatePercent = settings.defaultTaxRatePercent || 0, notes = "";
+    let invoiceNumber, taxRatePercent = settings.defaultTaxRatePercent || 0, notes = "";
     let existingStatus = "UNPAID", existingAmountPaid = 0;
     let lines = [{ description: "", quantity: 1, unitPrice: 0, itemId: null }];
+    const custState = { customerId: null, customerName: "" };
 
     if (invoiceId) {
       const existing = await Repo.getInvoice(invoiceId);
       if (existing) {
         invoiceNumber = existing.invoice.invoiceNumber;
-        customerId = existing.invoice.customerId;
+        custState.customerId = existing.invoice.customerId;
         taxRatePercent = existing.invoice.taxRatePercent;
         notes = existing.invoice.notes;
         existingStatus = existing.invoice.status;
         existingAmountPaid = existing.invoice.amountPaid;
         lines = existing.lineItems.length ? existing.lineItems.map((l) => ({ ...l })) : lines;
+        const cust = await Repo.getCustomer(custState.customerId);
+        custState.customerName = cust ? cust.name : "";
       }
     } else {
       invoiceNumber = await Repo.nextInvoiceNumber();
@@ -699,7 +765,7 @@
         ${taxRatePercent > 0 ? `<div class="totals-row"><span>Tax</span><span>${money(t.taxAmount)}</span></div>` : ""}
         <div class="totals-row emphasize"><span>Total</span><span>${money(t.total)}</span></div>
       `;
-      document.getElementById("save-btn").disabled = !(customerId && lines.some((l) => l.description.trim()));
+      document.getElementById("save-btn").disabled = !(custState.customerName.trim() && lines.some((l) => l.description.trim()));
     }
     function renderLines() {
       const box = document.getElementById("lines-box");
@@ -712,13 +778,7 @@
 
     app.innerHTML = `
       <p style="color:var(--fox-orange);font-weight:700">Invoice #${esc(invoiceNumber || "")}</p>
-      <div class="field">
-        <label>Customer *</label>
-        <select id="f-customer">
-          <option value="">${customers.length ? "Select customer" : "Add a customer first"}</option>
-          ${customers.map((c) => `<option value="${c.id}" ${c.id === customerId ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
-        </select>
-      </div>
+      ${customerPickerHtml("f-customer", custState.customerName)}
 
       <div class="section-title">Line Items</div>
       <div id="lines-box"></div>
@@ -733,8 +793,8 @@
     `;
     renderLines();
     renderTotals();
+    wireCustomerPicker("f-customer", customers, custState, renderTotals);
 
-    document.getElementById("f-customer").addEventListener("change", (e) => { customerId = Number(e.target.value) || null; renderTotals(); });
     document.getElementById("f-tax").addEventListener("input", (e) => { taxRatePercent = parseFloat(e.target.value) || 0; renderTotals(); });
     document.getElementById("f-notes").addEventListener("input", (e) => { notes = e.target.value; });
     document.getElementById("add-line-btn").addEventListener("click", () => {
@@ -745,7 +805,9 @@
     document.getElementById("save-btn").addEventListener("click", async () => {
       const validLines = lines.filter((l) => l.description.trim() && l.quantity > 0)
         .map((l) => ({ ...l, lineTotal: l.quantity * l.unitPrice }));
-      if (!customerId || !validLines.length) return;
+      const clientName = custState.customerName.trim();
+      if (!clientName || !validLines.length) return;
+      const customerId = custState.customerId || await Repo.findOrCreateCustomerByName(clientName);
       const t = computeTotals(validLines.map((l) => l.quantity * l.unitPrice), taxRatePercent);
       const invoice = {
         id: invoiceId || undefined,
@@ -775,7 +837,7 @@
 
   route("/invoices/:id", async ({ id }) => {
     const invoiceId = Number(id);
-    const [existing, settings] = await Promise.all([Repo.getInvoice(invoiceId), Repo.getSettings()]);
+    const [existing, settings] = await Promise.all([Repo.getInvoice(invoiceId), loadSettings()]);
     if (!existing) return navigate("/invoices");
     const customer = await Repo.getCustomer(existing.invoice.customerId);
     CURRENCY = settings.currencySymbol;
@@ -866,32 +928,84 @@
   // ------------------------------------------------------------------
   route("/settings", async () => {
     setTopbar({ title: "Company Settings", showBack: true, showLogo: false });
-    let draft = await Repo.getSettings();
+    let draft = await loadSettings();
 
-    app.innerHTML = `
-      <div style="text-align:center;margin-bottom:10px"><img src="images/logo.png" style="height:56px" /></div>
-      <div class="field"><label>Company Name</label><input id="f-companyName" value="${esc(draft.companyName)}" /></div>
-      <div class="field"><label>Phone</label><input id="f-phone" value="${esc(draft.phone)}" /></div>
-      <div class="field"><label>Email</label><input id="f-email" value="${esc(draft.email)}" /></div>
-      <div class="field"><label>Address</label><input id="f-address" value="${esc(draft.address)}" /></div>
-      <div class="field"><label>Currency Symbol</label><input id="f-currencySymbol" value="${esc(draft.currencySymbol)}" /></div>
-      <div class="field"><label>Default Tax Rate (%)</label><input type="number" step="0.1" id="f-defaultTaxRatePercent" value="${draft.defaultTaxRatePercent || ""}" /></div>
-      <div class="field-row">
-        <div class="field"><label>Quote Valid (days)</label><input type="number" id="f-quotationValidityDays" value="${draft.quotationValidityDays || ""}" /></div>
-        <div class="field"><label>Invoice Due (days)</label><input type="number" id="f-invoiceDueDays" value="${draft.invoiceDueDays || ""}" /></div>
-      </div>
-      <button class="btn btn-block" id="save-btn">Save Settings</button>
-      <p class="footer-note">Fox Motor Spares runs fully offline — all data stays on this device.</p>
-    `;
-    const textFields = ["companyName", "phone", "email", "address", "currencySymbol"];
-    textFields.forEach((f) => document.getElementById("f-" + f).addEventListener("input", (e) => { draft[f] = e.target.value; }));
-    document.getElementById("f-defaultTaxRatePercent").addEventListener("input", (e) => { draft.defaultTaxRatePercent = parseFloat(e.target.value) || 0; });
-    document.getElementById("f-quotationValidityDays").addEventListener("input", (e) => { draft.quotationValidityDays = parseInt(e.target.value) || 0; });
-    document.getElementById("f-invoiceDueDays").addEventListener("input", (e) => { draft.invoiceDueDays = parseInt(e.target.value) || 0; });
-    document.getElementById("save-btn").addEventListener("click", async () => {
-      await Repo.saveSettings(draft);
-      showToast("Settings saved");
-    });
+    function renderForm() {
+      app.innerHTML = `
+        <div style="text-align:center;margin-bottom:6px">
+          <img id="logo-preview" src="${draft.logoDataUrl || "images/logo.png"}" style="height:56px;max-width:240px;object-fit:contain" />
+        </div>
+        <div class="field">
+          <label>Logo</label>
+          <input type="file" id="f-logo" accept="image/png,image/jpeg,image/webp" />
+          ${draft.logoDataUrl ? `<button class="btn btn-secondary btn-small" id="logo-remove" style="margin-top:8px">Remove custom logo</button>` : ""}
+        </div>
+
+        <div class="section-title">Company Profile</div>
+        <div class="field"><label>Company Name</label><input id="f-companyName" value="${esc(draft.companyName)}" /></div>
+        <div class="field"><label>Phone</label><input id="f-phone" value="${esc(draft.phone)}" /></div>
+        <div class="field"><label>Email</label><input id="f-email" value="${esc(draft.email)}" /></div>
+        <div class="field"><label>Address</label><input id="f-address" value="${esc(draft.address)}" /></div>
+        <div class="field"><label>Currency Symbol</label><input id="f-currencySymbol" value="${esc(draft.currencySymbol)}" /></div>
+        <div class="field"><label>Default Tax Rate (%)</label><input type="number" step="0.1" id="f-defaultTaxRatePercent" value="${draft.defaultTaxRatePercent || ""}" /></div>
+        <div class="field-row">
+          <div class="field"><label>Quote Valid (days)</label><input type="number" id="f-quotationValidityDays" value="${draft.quotationValidityDays || ""}" /></div>
+          <div class="field"><label>Invoice Due (days)</label><input type="number" id="f-invoiceDueDays" value="${draft.invoiceDueDays || ""}" /></div>
+        </div>
+
+        <div class="section-title">Bank / Payment Details</div>
+        <p style="color:var(--fox-silver);font-size:13px;margin-bottom:10px">Shown on quotation and invoice PDFs when filled in — leave blank to hide.</p>
+        <div class="field"><label>Bank Name</label><input id="f-bankName" value="${esc(draft.bankName)}" /></div>
+        <div class="field"><label>Account Name</label><input id="f-accountName" value="${esc(draft.accountName)}" /></div>
+        <div class="field-row">
+          <div class="field"><label>Account Number</label><input id="f-accountNumber" value="${esc(draft.accountNumber)}" /></div>
+          <div class="field"><label>Branch</label><input id="f-branchName" value="${esc(draft.branchName)}" /></div>
+        </div>
+
+        <div class="section-title">Terms & Conditions</div>
+        <div class="field">
+          <label>Shown at the bottom of every quotation/invoice PDF</label>
+          <textarea id="f-terms" rows="3" placeholder="e.g. 30-day warranty on parts. Payment due on collection unless otherwise agreed.">${esc(draft.terms)}</textarea>
+        </div>
+
+        <button class="btn btn-block" id="save-btn" style="margin-top:8px">Save Settings</button>
+        <p class="footer-note">Fox Motor Spares runs fully offline — all data stays on this device.</p>
+      `;
+
+      const textFields = [
+        "companyName", "phone", "email", "address", "currencySymbol",
+        "bankName", "accountName", "accountNumber", "branchName", "terms"
+      ];
+      textFields.forEach((f) => document.getElementById("f-" + f).addEventListener("input", (e) => { draft[f] = e.target.value; }));
+      document.getElementById("f-defaultTaxRatePercent").addEventListener("input", (e) => { draft.defaultTaxRatePercent = parseFloat(e.target.value) || 0; });
+      document.getElementById("f-quotationValidityDays").addEventListener("input", (e) => { draft.quotationValidityDays = parseInt(e.target.value) || 0; });
+      document.getElementById("f-invoiceDueDays").addEventListener("input", (e) => { draft.invoiceDueDays = parseInt(e.target.value) || 0; });
+
+      document.getElementById("f-logo").addEventListener("change", (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          draft.logoDataUrl = reader.result;
+          renderForm();
+        };
+        reader.readAsDataURL(file);
+      });
+      const logoRemoveBtn = document.getElementById("logo-remove");
+      if (logoRemoveBtn) {
+        logoRemoveBtn.addEventListener("click", () => {
+          draft.logoDataUrl = null;
+          renderForm();
+        });
+      }
+
+      document.getElementById("save-btn").addEventListener("click", async () => {
+        await Repo.saveSettings(draft);
+        applyLogo(draft);
+        showToast("Settings saved");
+      });
+    }
+    renderForm();
   });
 
   // ------------------------------------------------------------------
