@@ -1,15 +1,17 @@
 // Fox Motor Spares — offline-first service worker.
 // Bump CACHE_VERSION whenever any cached file changes so clients pick up the update.
-const CACHE_VERSION = "fox-spares-v4";
+const CACHE_VERSION = "fox-spares-v5";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./manifest.json",
   "./css/styles.css",
   "./js/db.js",
+  "./js/defaults.js",
   "./js/pdf.js",
   "./js/app.js",
   "./js/vendor/jspdf.umd.min.js",
+  "./js/vendor/jspdf.plugin.autotable.min.js",
   "./images/logo.png",
   "./images/logo-pdf.png",
   "./icons/icon-192.png",
@@ -58,7 +60,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   event.respondWith(
-    caches.match(request).then((cached) => {
+    caches.match(request, { ignoreSearch: true }).then((cached) => {
       if (cached) return cached;
       return fetch(request)
         .then((response) => {

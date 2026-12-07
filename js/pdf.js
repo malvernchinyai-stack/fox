@@ -1,366 +1,296 @@
-// Fox Motor Spares — branded PDF export (client-side, offline).
-// Mirrors the native app's PdfGenerator.kt layout using the vendored jsPDF
-// library (docs/js/vendor/jspdf.umd.min.js). Runs entirely on-device; no
-// network request is made and the PDF is saved straight to the browser's
-// downloads, so it works fully offline once the app shell is cached.
-(function () {
-  const PAGE_WIDTH = 595; // A4 @ 72dpi, matches the native app's PdfDocument
-  const PAGE_HEIGHT = 842;
-  const MARGIN = 40;
+/* Fox Motor Spares — branded A4 PDF output (jsPDF + AutoTable, bundled for offline use). */
+'use strict';
 
-  const BRAND_ORANGE = [0xee, 0x5d, 0x03];
-  const BRAND_BLACK = [0x0d, 0x0d, 0x0d];
-  const BRAND_SILVER = [0x86, 0x86, 0x86];
-  const LIGHT_GRAY = [0xf2, 0xf2, 0xf2];
-  const DIVIDER = [0xe0, 0xe0, 0xe0];
-  const WHITE = [0xff, 0xff, 0xff];
+const PDF = (() => {
+  const ORANGE = [238, 93, 3];     // #EE5D03 Fox Orange
+  const CHAR = [28, 28, 28];       // #1C1C1C Fox Charcoal (blocks/fills)
+  const INK = [13, 13, 13];        // #0D0D0D Fox Black (body text)
+  const GREY = [134, 134, 134];    // #868686 Fox Silver
+  const LIGHT = [245, 245, 245];
+  const LINE = [228, 228, 228];
+  const TINT = [253, 231, 214];
+  const M = 14, W = 210, H = 297;
+  const imgCache = {};
 
-  // Loads the logo to embed (a custom one from Settings, or the bundled
-  // default) and draws it onto an offscreen canvas — flattened onto a white
-  // background (the source may have transparency) and capped to a sane
-  // width, so a large photo uploaded as a "logo" doesn't bloat the PDF the
-  // way embedding it at full resolution would. Reloaded fresh each call
-  // (not cached) since the logo can change in Settings between exports.
-  function loadLogoAsset(src) {
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const maxW = 500;
-          const scale = img.width > maxW ? maxW / img.width : 1;
-          const w = Math.max(1, Math.round(img.width * scale));
-          const h = Math.max(1, Math.round(img.height * scale));
-          const canvas = document.createElement("canvas");
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext("2d");
-          ctx.fillStyle = "#FFFFFF";
-          ctx.fillRect(0, 0, w, h);
-          ctx.drawImage(img, 0, 0, w, h);
-          resolve({ canvas, width: w, height: h });
-        } catch (e) {
-          resolve(null);
-        }
-      };
-      img.onerror = () => resolve(null);
-      img.src = src;
-    });
+  async function img(src) {
+    if (imgCache[src]) return imgCache[src];
+    const blob = await (await fetch(src)).blob();
+    const data = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(blob); });
+    const dim = await new Promise(res => { const i = new Image(); i.onload = () => res([i.naturalWidth, i.naturalHeight]); i.src = data; });
+    return (imgCache[src] = { data, w: dim[0], h: dim[1] });
   }
 
-  // Keeps a name usable as a filename across Windows/Mac/Linux/Android by
-  // stripping characters those filesystems reject, and collapsing whitespace.
-  function sanitizeForFilename(text) {
-    return String(text || "")
-      .replace(/[\\/:*?"<>|]/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
-  }
-
-  function money(amount, symbol) {
-    const n = Number(amount) || 0;
-    const sign = n < 0 ? "-" : "";
-    return `${sign}${symbol || ""}${Math.abs(n).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}`;
-  }
-  function fmtDate(ms) {
-    if (!ms) return "-";
-    return new Date(ms).toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" });
-  }
-  function fmtQty(q) {
-    const n = Number(q) || 0;
-    return Number.isInteger(n) ? String(n) : String(n);
-  }
-
-  function setText(doc, size, color, bold) {
-    doc.setFont("helvetica", bold ? "bold" : "normal");
-    doc.setFontSize(size);
-    doc.setTextColor(color[0], color[1], color[2]);
-  }
-  function drawLine(doc, x1, y1, x2, y2, color, width) {
-    doc.setDrawColor(color[0], color[1], color[2]);
-    doc.setLineWidth(width);
-    doc.line(x1, y1, x2, y2);
-  }
-  function fillRect(doc, x, y, w, h, color) {
-    doc.setFillColor(color[0], color[1], color[2]);
-    doc.rect(x, y, w, h, "F");
-  }
-
-  // Starts a fresh page (no repeated header — these are trailing/summary
-  // sections, not the line-items table) if the given block won't fit above
-  // the footer, returning the (possibly reset) y to draw at.
-  function ensureRoom(doc, y, neededHeight) {
-    if (y + neededHeight > PAGE_HEIGHT - 60) {
-      doc.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
-      return MARGIN;
+  async function resolveLogo(settings) {
+    if (settings.logoDataUrl) {
+      const dim = await new Promise(res => { const i = new Image(); i.onload = () => res([i.naturalWidth, i.naturalHeight]); i.src = settings.logoDataUrl; });
+      return { data: settings.logoDataUrl, w: dim[0], h: dim[1] };
     }
-    return y;
+    return img('images/logo-pdf.png');
   }
 
-  function drawTableHeader(doc, y, colDesc, colQty, colPrice, colTotal) {
-    fillRect(doc, MARGIN, y, PAGE_WIDTH - 2 * MARGIN, 22, BRAND_BLACK);
-    setText(doc, 9.5, WHITE, true);
-    doc.text("DESCRIPTION", colDesc + 8, y + 15, { align: "left" });
-    doc.text("QTY", colQty + 30, y + 15, { align: "right" });
-    doc.text("UNIT PRICE", colPrice + 55, y + 15, { align: "right" });
-    doc.text("AMOUNT", colTotal, y + 15, { align: "right" });
-    return y + 22;
-  }
+  // jsPDF's standard fonts cover Windows-1252 only, so swap characters they cannot show.
+  const safe = s => String(s ?? '').replace(/[−–—]/g, '-').replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
+    .replace(/[^\x09\x0A\x0D\x20-\x7E -ÿ€•…]/g, '');
+  const n2 = n => (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const q3 = n => { n = Number(n) || 0; return Number.isInteger(n) ? String(n) : n.toLocaleString('en-US', { maximumFractionDigits: 3 }); };
+  const unitTxt = u => safe(u);
+  const sanitizeForFilename = text => String(text ?? '').replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim();
 
-  async function renderDocument(opts) {
-    const {
-      settings, customer, docTitle, docNumber,
-      dateLabel, dateValue, secondDateLabel, secondDateValue,
-      lines, subtotal, taxRatePercent, taxAmount, total, amountPaid,
-      notes, fileNamePrefix
-    } = opts;
-
+  async function build(d, ctx) {
     const { jsPDF } = window.jspdf;
-    const doc = new jsPDF({ unit: "pt", format: [PAGE_WIDTH, PAGE_HEIGHT] });
-    const rightX = PAGE_WIDTH - MARGIN;
-    let y = MARGIN;
+    const s = ctx.settings, c = ctx.calc;
+    const cur = (CURRENCIES[d.currency] || d.currency);
+    const money = v => `${cur} ${n2(v)}`;
+    const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
+    const logo = await resolveLogo(s);
+    const typeLabel = { quotation: 'QUOTATION', invoice: 'INVOICE', jobsheet: 'JOB SHEET', receipt: 'RECEIPT' }[d.type];
 
-    // ---- Header: logo + company details ----
-    const logoSrc = (settings.logoDataUrl && settings.logoDataUrl.trim()) || "images/logo-pdf.png";
-    const logo = await loadLogoAsset(logoSrc);
-    if (logo && logo.width && logo.height) {
-      const logoHeight = 56;
-      const logoWidth = logoHeight * (logo.width / logo.height);
-      try {
-        doc.addImage(logo.canvas, "PNG", MARGIN, y, logoWidth, logoHeight);
-      } catch (e) {
-        // If the image can't be embedded (e.g. unsupported format), skip it silently.
-      }
+    const watermark = () => {
+      const ww = 110, wh = ww * logo.h / logo.w;
+      doc.saveGraphicsState();
+      doc.setGState(new doc.GState({ opacity: 0.045 }));
+      doc.addImage(logo.data, 'PNG', (W - ww) / 2, H / 2 - wh / 2 + 20, ww, wh, 'wm', 'FAST');
+      doc.restoreGraphicsState();
+    };
+    const topBar = () => {
+      doc.setFillColor(...CHAR); doc.rect(0, 0, W, 4, 'F');
+      doc.setFillColor(...ORANGE); doc.rect(W - 62, 0, 40, 4, 'F');
+    };
+    let y;
+    const newPage = () => { doc.addPage(); topBar(); y = 14; };
+    const need = h => { if (y + h > H - 22) newPage(); };
+
+    /* ---- letterhead ---- */
+    topBar();
+    const lw = 60, lh = lw * logo.h / logo.w;
+    doc.addImage(logo.data, 'PNG', M - 1, 10, lw, lh, 'logo', 'FAST');
+    let ly = 10 + lh + 5;
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...GREY);
+    const coLines = [s.address, [s.phone1, s.phone2].filter(Boolean).join('   |   '), [s.email, s.website].filter(Boolean).join('   |   '),
+      [s.regNo && 'Reg: ' + s.regNo, s.tin && 'TIN: ' + s.tin, s.vatNo && 'VAT: ' + s.vatNo].filter(Boolean).join('   ·   ')].filter(Boolean);
+    coLines.forEach(l => { doc.text(safe(l), M, ly); ly += 4; });
+
+    doc.setFont('helvetica', 'bold'); doc.setTextColor(...CHAR);
+    doc.setFontSize(d.type === 'jobsheet' ? 17 : 24);
+    doc.text(typeLabel, W - M, 18, { align: 'right' });
+    doc.setFontSize(11); doc.setTextColor(...INK);
+    doc.text(safe('No. ' + (d.number || '')), W - M, 26, { align: 'right' });
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(...GREY);
+    doc.text(safe('Date: ' + fmtDate(d.issueDate)), W - M, 31, { align: 'right' });
+
+    y = Math.max(ly, 36) + 1;
+    doc.setDrawColor(...CHAR); doc.setLineWidth(0.4); doc.line(M, y, W - M, y);
+    doc.setFillColor(...ORANGE); doc.rect(M, y - 1.2, 38, 2, 'F');
+    y += 6;
+
+    /* ---- client + details cards ---- */
+    const cw = (W - 2 * M - 6) / 2;
+    const clientLines = [];
+    ['contact', 'address', 'phone', 'email'].forEach(k => { if (d.client?.[k]) clientLines.push(...doc.splitTextToSize(safe(d.client[k]), cw - 10)); });
+    const details = [['Date', fmtDate(d.issueDate)]];
+    if (d.type === 'quotation') details.push(['Valid until', fmtDate(d.dueDate)]);
+    if (d.type === 'invoice') details.push(['Due date', fmtDate(d.dueDate)]);
+    if (d.type === 'receipt') { details.push(['For invoice', d.invoiceNumber || '-']); details.push(['Paid by', d.method || '-']); if (d.reference) details.push(['Reference', d.reference]); }
+    else if (d.sourceNumber) details.push(['Our ref', d.sourceNumber]);
+    details.push(['Currency', d.currency]);
+    if (d.type !== 'receipt' && d.type !== 'jobsheet') details.push(['VAT', d.vatOn ? `${q3(d.vatRate)}% included in total` : 'Not charged']);
+    doc.setFontSize(9.5);
+    const projLines = d.project ? doc.splitTextToSize(safe(d.project), cw - 10) : [];
+    const clientH = 14 + clientLines.length * 4.4 + (projLines.length ? 7 + projLines.length * 4.4 : 0) + 3;
+    const detH = 12 + details.length * 5.2 + 6;
+    const ch = Math.max(clientH, detH, 30);
+
+    doc.setFillColor(255, 255, 255); doc.setDrawColor(...LINE); doc.setLineWidth(0.25); doc.rect(M, y, cw, ch, 'FD');
+    doc.setFillColor(...ORANGE); doc.rect(M, y, 1.6, ch, 'F');
+    doc.setFillColor(...LIGHT); doc.rect(M + cw + 6, y, cw, ch, 'F');
+    const label = (t, x, yy) => {
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5); doc.setTextColor(...GREY);
+      doc.text(t.toUpperCase(), x, yy, { charSpace: 0.3 });
+      doc.setFillColor(...ORANGE); doc.rect(x, yy + 1.4, doc.getTextWidth(t.toUpperCase()) + t.length * 0.3, 0.8, 'F');
+    };
+    let cy = y + 6;
+    label(d.type === 'receipt' ? 'Received from' : d.type === 'jobsheet' ? 'Prepared for' : 'Bill to', M + 5, cy);
+    cy += 7; doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...CHAR);
+    doc.text(safe(d.client?.name || '-'), M + 5, cy);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(...INK);
+    clientLines.forEach(l => { cy += 4.4; doc.text(l, M + 5, cy); });
+    if (projLines.length) {
+      cy += 6.5; doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5); doc.setTextColor(...GREY); doc.text('VEHICLE / JOB REF', M + 5, cy);
+      doc.setFontSize(9.5); doc.setTextColor(...CHAR); projLines.forEach(l => { cy += 4.4; doc.text(l, M + 5, cy); });
     }
-
-    let companyY = y + 4 + 10; // jsPDF text baseline sits differently to Canvas; nudge down to align with logo
-    setText(doc, 13, BRAND_BLACK, true);
-    doc.text(settings.companyName || "", rightX, companyY, { align: "right" });
-    companyY += 15;
-    setText(doc, 10, BRAND_SILVER, false);
-    doc.text(settings.address || "", rightX, companyY, { align: "right" });
-    companyY += 13;
-    doc.text(`Tel: ${settings.phone || ""}`, rightX, companyY, { align: "right" });
-    if (settings.email) {
-      companyY += 13;
-      doc.text(settings.email, rightX, companyY, { align: "right" });
-    }
-
-    y += 75;
-    drawLine(doc, MARGIN, y, PAGE_WIDTH - MARGIN, y, DIVIDER, 1.5);
-    y += 30;
-
-    // ---- Title block ----
-    setText(doc, 24, BRAND_ORANGE, true);
-    doc.text(docTitle, MARGIN, y, { align: "left" });
-    setText(doc, 11, BRAND_BLACK, true);
-    doc.text(`No: ${docNumber}`, rightX, y - 16, { align: "right" });
-    setText(doc, 10, BRAND_BLACK, false);
-    doc.text(`${dateLabel}: ${dateValue}`, rightX, y, { align: "right" });
-    doc.text(`${secondDateLabel}: ${secondDateValue}`, rightX, y + 14, { align: "right" });
-    y += 36;
-
-    // ---- Bill To ----
-    setText(doc, 9, BRAND_SILVER, true);
-    doc.text("BILL TO", MARGIN, y, { align: "left" });
-    y += 15;
-    setText(doc, 12, BRAND_BLACK, true);
-    doc.text((customer && customer.name) || "Walk-in Customer", MARGIN, y, { align: "left" });
-    y += 15;
-    setText(doc, 10, BRAND_BLACK, false);
-    if (customer && customer.address) {
-      doc.text(customer.address, MARGIN, y, { align: "left" });
-      y += 13;
-    }
-    if (customer && customer.phone) {
-      doc.text(`Tel: ${customer.phone}`, MARGIN, y, { align: "left" });
-      y += 13;
-    }
-    if (customer && customer.email) {
-      doc.text(customer.email, MARGIN, y, { align: "left" });
-      y += 13;
-    }
-    y += 12;
-
-    // ---- Table ----
-    const colDesc = MARGIN;
-    const colQty = PAGE_WIDTH - MARGIN - 190;
-    const colPrice = PAGE_WIDTH - MARGIN - 120;
-    const colTotal = PAGE_WIDTH - MARGIN;
-
-    y = drawTableHeader(doc, y, colDesc, colQty, colPrice, colTotal);
-
-    setText(doc, 10, BRAND_BLACK, false);
-    let rowIndex = 0;
-    for (const line of lines) {
-      setText(doc, 10, BRAND_BLACK, false);
-      const wrapped = doc.splitTextToSize(line.description || "", colQty - colDesc - 16);
-      const rowHeight = Math.max(20, 17 * wrapped.length);
-
-      if (y + rowHeight > PAGE_HEIGHT - 140) {
-        doc.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
-        y = MARGIN;
-        y = drawTableHeader(doc, y, colDesc, colQty, colPrice, colTotal);
-      }
-
-      if (rowIndex % 2 === 1) {
-        fillRect(doc, MARGIN, y, PAGE_WIDTH - 2 * MARGIN, rowHeight, LIGHT_GRAY);
-      }
-
-      setText(doc, 10, BRAND_BLACK, false);
-      let lineY = y + 14;
-      for (const w of wrapped) {
-        doc.text(w, colDesc + 8, lineY, { align: "left" });
-        lineY += 17;
-      }
-      doc.text(fmtQty(line.quantity), colQty + 30, y + 14, { align: "right" });
-      doc.text(money(line.unitPrice, settings.currencySymbol), colPrice + 55, y + 14, { align: "right" });
-      doc.text(money(line.lineTotal, settings.currencySymbol), colTotal, y + 14, { align: "right" });
-
-      y += rowHeight;
-      drawLine(doc, MARGIN, y, PAGE_WIDTH - MARGIN, y, DIVIDER, 0.75);
-      rowIndex++;
-    }
-
-    y += 20;
-
-    // ---- Totals ----
-    const totalsLabelX = colPrice - 20;
-    setText(doc, 10, BRAND_BLACK, false);
-    doc.text("Subtotal", totalsLabelX, y, { align: "right" });
-    doc.text(money(subtotal, settings.currencySymbol), colTotal, y, { align: "right" });
-    y += 16;
-    if (taxRatePercent > 0) {
-      doc.text(`Tax (${taxRatePercent.toFixed(1)}%)`, totalsLabelX, y, { align: "right" });
-      doc.text(money(taxAmount, settings.currencySymbol), colTotal, y, { align: "right" });
-      y += 16;
-    }
-    drawLine(doc, totalsLabelX - 100, y, colTotal, y, BRAND_BLACK, 1);
-    y += 16;
-    setText(doc, 12, BRAND_ORANGE, true);
-    doc.text("TOTAL", totalsLabelX, y, { align: "right" });
-    doc.text(money(total, settings.currencySymbol), colTotal, y, { align: "right" });
-
-    if (amountPaid !== null && amountPaid !== undefined) {
-      y += 18;
-      setText(doc, 10, BRAND_BLACK, false);
-      doc.text("Amount Paid", totalsLabelX, y, { align: "right" });
-      doc.text(money(amountPaid, settings.currencySymbol), colTotal, y, { align: "right" });
-      y += 16;
-      setText(doc, 11, BRAND_BLACK, true);
-      doc.text("Balance Due", totalsLabelX, y, { align: "right" });
-      doc.text(money(total - amountPaid, settings.currencySymbol), colTotal, y, { align: "right" });
-    }
-
-    // ---- Notes ----
-    if (notes && notes.trim()) {
-      y = ensureRoom(doc, y, 32 + 15 + 14);
-      y += 32;
-      setText(doc, 9, BRAND_SILVER, true);
-      doc.text("NOTES", MARGIN, y, { align: "left" });
-      y += 15;
-      setText(doc, 10, BRAND_BLACK, false);
-      const wrapped = doc.splitTextToSize(notes, PAGE_WIDTH - 2 * MARGIN);
-      for (const w of wrapped) {
-        y = ensureRoom(doc, y, 14);
-        doc.text(w, MARGIN, y, { align: "left" });
-        y += 14;
-      }
-    }
-
-    // ---- Payment Details (bank details from Settings, only if filled in) ----
-    const hasBankDetails = settings.bankName || settings.accountName || settings.accountNumber || settings.branchName;
-    if (hasBankDetails) {
-      y = ensureRoom(doc, y, 32 + 15 + 14);
-      y += 32;
-      setText(doc, 9, BRAND_SILVER, true);
-      doc.text("PAYMENT DETAILS", MARGIN, y, { align: "left" });
-      y += 15;
-      setText(doc, 10, BRAND_BLACK, false);
-      const bankLines = [
-        settings.bankName ? `Bank: ${settings.bankName}` : null,
-        settings.accountName ? `Account Name: ${settings.accountName}` : null,
-        settings.accountNumber ? `Account Number: ${settings.accountNumber}` : null,
-        settings.branchName ? `Branch: ${settings.branchName}` : null
-      ].filter(Boolean);
-      for (const line of bankLines) {
-        y = ensureRoom(doc, y, 14);
-        doc.text(line, MARGIN, y, { align: "left" });
-        y += 14;
-      }
-    }
-
-    // ---- Terms & Conditions (from Settings, only if filled in) ----
-    if (settings.terms && settings.terms.trim()) {
-      y = ensureRoom(doc, y, 32 + 15 + 13);
-      y += 32;
-      setText(doc, 9, BRAND_SILVER, true);
-      doc.text("TERMS & CONDITIONS", MARGIN, y, { align: "left" });
-      y += 15;
-      setText(doc, 9.5, BRAND_BLACK, false);
-      const wrapped = doc.splitTextToSize(settings.terms.trim(), PAGE_WIDTH - 2 * MARGIN);
-      for (const w of wrapped) {
-        y = ensureRoom(doc, y, 13);
-        doc.text(w, MARGIN, y, { align: "left" });
-        y += 13;
-      }
-    }
-
-    // ---- Footer ----
-    y = ensureRoom(doc, y, 40); // keep the thank-you line from overlapping trailing content
-    const footerY = PAGE_HEIGHT - 40;
-    drawLine(doc, MARGIN, footerY - 14, PAGE_WIDTH - MARGIN, footerY - 14, DIVIDER, 0.75);
-    setText(doc, 9, BRAND_SILVER, false);
-    doc.text(`Thank you for choosing ${settings.companyName || "us"}!`, PAGE_WIDTH / 2, footerY, { align: "center" });
-
-    // Saved filename leads with the client's name, followed by the document
-    // number (e.g. "Takudzwa Moyo Transport - QT-0001.pdf"), so files are
-    // easy to find/sort by customer once several have piled up in Downloads.
-    const clientName = sanitizeForFilename((customer && customer.name) || "Walk-in Customer");
-    const safeNumber = String(docNumber || "").replace(/[^A-Za-z0-9-]/g, "_");
-    const fileName = `${clientName} - ${safeNumber}.pdf`;
-    doc.save(fileName);
-    return fileName;
-  }
-
-  async function generateQuotationPdf(settings, customer, existing) {
-    const q = existing.quotation;
-    const lines = existing.lineItems
-      .slice()
-      .sort((a, b) => a.sortOrder - b.sortOrder)
-      .map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal }));
-    return renderDocument({
-      settings, customer,
-      docTitle: "QUOTATION",
-      docNumber: q.quoteNumber,
-      dateLabel: "Date", dateValue: fmtDate(q.dateCreated),
-      secondDateLabel: "Valid Until", secondDateValue: fmtDate(q.validUntil),
-      lines,
-      subtotal: q.subtotal, taxRatePercent: q.taxRatePercent || 0, taxAmount: q.taxAmount, total: q.total,
-      amountPaid: null,
-      notes: q.notes,
-      fileNamePrefix: "Quotation"
+    const dx = M + cw + 11;
+    let dy = y + 6; label('Details', dx, dy); dy += 6;
+    doc.setFontSize(9.5);
+    details.forEach(([k, v]) => {
+      dy += 5.2; doc.setFont('helvetica', 'normal'); doc.setTextColor(...GREY); doc.text(safe(k), dx, dy);
+      doc.setFont('helvetica', 'bold'); doc.setTextColor(...INK); doc.text(safe(v), W - M - 5, dy, { align: 'right' });
     });
+    y += ch + 7;
+
+    /* ---- body ---- */
+    if (d.type === 'receipt') {
+      doc.setFillColor(...CHAR); doc.rect(M, y, W - 2 * M, 18, 'F');
+      doc.setFillColor(...ORANGE); doc.rect(M, y, 3, 18, 'F');
+      doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
+      doc.text('AMOUNT RECEIVED', M + 8, y + 11);
+      doc.setFontSize(17); doc.text(safe(money(d.amount)), W - M - 6, y + 12, { align: 'right' });
+      y += 26;
+      const inv = S.docs.find(x => x.id === d.invoiceId);
+      if (inv) {
+        const it = calc(inv).total, pd = paidFor(inv);
+        const rows = [['Invoice', inv.number], ['Invoice total', money(it)], ['Total paid to date', money(pd)], ['Balance remaining', money(Math.max(0, it - pd))]];
+        doc.setFontSize(10);
+        rows.forEach(([k, v], i) => {
+          doc.setFont('helvetica', i === 3 ? 'bold' : 'normal'); doc.setTextColor(...(i === 3 ? CHAR : GREY)); doc.text(k, M, y);
+          doc.setTextColor(...INK); doc.text(safe(v), M + 90, y, { align: 'right' }); y += 6;
+        });
+      }
+      y += 4;
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(...GREY);
+      doc.text('Payment received with thanks. Please keep this receipt for your records.', M, y); y += 14;
+      doc.setDrawColor(...GREY); doc.line(M, y, M + 70, y);
+      doc.setFontSize(8.5); doc.text(safe('For ' + s.companyName), M, y + 4.5);
+      y += 10;
+    } else {
+      const body = [];
+      let n = 0, secTotal = null, secName = '';
+      const flush = () => { if (secTotal !== null && secName) body.push([{ content: safe('Subtotal: ' + secName), colSpan: 5, styles: { halign: 'right', fontStyle: 'bold', textColor: CHAR, fillColor: [255, 255, 255] } }, { content: n2(secTotal), styles: { halign: 'right', fontStyle: 'bold', textColor: CHAR, fillColor: [255, 255, 255] } }]); };
+      (d.items || []).forEach(it => {
+        if (it.kind === 'section') {
+          flush(); secName = it.title; secTotal = 0;
+          body.push([{ content: safe(it.title), colSpan: 6, styles: { fontStyle: 'bold', fontSize: 9.5, halign: 'left', fillColor: TINT, textColor: CHAR } }]);
+          return;
+        }
+        const amt = Math.round((Number(it.qty) || 0) * (Number(it.rate) || 0) * 100) / 100;
+        if (secTotal !== null) secTotal += amt;
+        body.push([String(++n), safe(it.desc), q3(it.qty), unitTxt(it.unit), n2(it.rate), n2(amt)]);
+      });
+      flush();
+      doc.autoTable({
+        startY: y, margin: { left: M, right: M, top: 14, bottom: 22 },
+        head: [['#', 'Description', 'Qty', 'Unit', `Rate (${safe(cur)})`, `Amount (${safe(cur)})`]],
+        body,
+        theme: 'grid',
+        styles: { font: 'helvetica', fontSize: 9, cellPadding: 2.2, textColor: INK, lineColor: LINE, lineWidth: 0.2, valign: 'middle' },
+        headStyles: { fillColor: CHAR, textColor: 255, fontStyle: 'bold', fontSize: 8.5, lineWidth: 0 },
+        alternateRowStyles: { fillColor: [249, 250, 251] },
+        columnStyles: { 0: { halign: 'center', cellWidth: 9, textColor: GREY }, 2: { halign: 'right', cellWidth: 16 }, 3: { halign: 'center', cellWidth: 14 },
+          4: { halign: 'right', cellWidth: 25 }, 5: { halign: 'right', cellWidth: 29, fontStyle: 'bold' } },
+        didParseCell: data => { if (data.section === 'head' && [2, 4, 5].includes(data.column.index)) data.cell.styles.halign = 'right'; if (data.section === 'head' && [0, 3].includes(data.column.index)) data.cell.styles.halign = 'center'; },
+        didDrawCell: data => { if (data.section === 'head') { doc.setFillColor(...ORANGE); doc.rect(data.cell.x, data.cell.y + data.cell.height - 0.9, data.cell.width, 0.9, 'F'); } },
+        willDrawPage: data => { if (data.pageNumber > 1) topBar(); }
+      });
+      y = doc.lastAutoTable.finalY + 6;
+
+      /* Job sheet: summary of each section */
+      const secs = [];
+      let cursec = null;
+      (d.items || []).forEach(it => {
+        if (it.kind === 'section') { cursec = { name: it.title, total: 0 }; secs.push(cursec); return; }
+        if (cursec) cursec.total += Math.round((Number(it.qty) || 0) * (Number(it.rate) || 0) * 100) / 100;
+      });
+      if (d.type === 'jobsheet' && secs.length > 1) {
+        need(14 + secs.length * 7);
+        label('Summary', M, y); y += 3;
+        doc.autoTable({
+          startY: y, margin: { left: M, right: M, top: 14, bottom: 22 },
+          head: [['Section', `Amount (${safe(cur)})`]],
+          body: secs.map(x => [safe(x.name), n2(x.total)]),
+          theme: 'grid', styles: { fontSize: 9, cellPadding: 2, textColor: INK, lineColor: LINE, lineWidth: 0.2 },
+          headStyles: { fillColor: CHAR, textColor: 255, fontStyle: 'bold' },
+          columnStyles: { 1: { halign: 'right', cellWidth: 40, fontStyle: 'bold' } },
+          didParseCell: data => { if (data.section === 'head' && data.column.index === 1) data.cell.styles.halign = 'right'; },
+          willDrawPage: data => { if (data.pageNumber > 1) topBar(); }
+        });
+        y = doc.lastAutoTable.finalY + 6;
+      }
+
+      /* totals */
+      const tw = 82, tx = W - M - tw;
+      const trows = [['Subtotal', money(c.subtotal)]];
+      if (c.discount) trows.push([`Discount${d.discountType === 'percent' ? ` (${q3(d.discountValue)}%)` : ''}`, '- ' + money(c.discount)]);
+      if (d.vatOn) trows.push([`VAT (${q3(d.vatRate)}%)`, money(c.vat)]);
+      const extra = d.type === 'invoice' && ctx.paid > 0 ? 2 : 0;
+      need(trows.length * 6 + 16 + extra * 6);
+      const ty0 = y;
+      doc.setFillColor(...LIGHT); doc.rect(tx, y, tw, trows.length * 6 + 3, 'F');
+      doc.setFontSize(9.5);
+      trows.forEach(([k, v]) => { y += 6; doc.setFont('helvetica', 'normal'); doc.setTextColor(...GREY); doc.text(safe(k), tx + 4, y - 1); doc.setTextColor(...INK); doc.setFont('helvetica', 'bold'); doc.text(safe(v), W - M - 4, y - 1, { align: 'right' }); });
+      y += 3;
+      doc.setFillColor(...CHAR); doc.rect(tx, y, tw, 11, 'F'); doc.setFillColor(...ORANGE); doc.rect(tx, y, 3, 11, 'F');
+      doc.setTextColor(255, 255, 255); doc.setFontSize(12); doc.text('TOTAL', tx + 7, y + 7.3); doc.text(safe(money(c.total)), W - M - 4, y + 7.3, { align: 'right' });
+      y += 11;
+      if (extra) {
+        doc.setFontSize(9.5);
+        y += 6; doc.setFont('helvetica', 'normal'); doc.setTextColor(...GREY); doc.text('Paid', tx + 4, y); doc.setTextColor(...INK); doc.text(safe(money(ctx.paid)), W - M - 4, y, { align: 'right' });
+        y += 6; doc.setFont('helvetica', 'bold'); doc.setTextColor(...CHAR); doc.text('Balance due', tx + 4, y); doc.text(safe(money(c.total - ctx.paid)), W - M - 4, y, { align: 'right' });
+      }
+      const totEnd = y;
+
+      /* banking details on the left of the totals */
+      let ly2 = ty0;
+      if (s.bankDetails && d.type !== 'jobsheet') {
+        const bw = W - 2 * M - tw - 8;
+        doc.setFontSize(8.8);
+        const bl = doc.splitTextToSize(safe(s.bankDetails), bw - 8);
+        const bh = 11 + bl.length * 4;
+        doc.setDrawColor(...LINE); doc.setFillColor(255, 255, 255); doc.rect(M, ly2, bw, bh, 'FD');
+        label('Banking details', M + 4, ly2 + 5.5);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(8.8); doc.setTextColor(...INK);
+        bl.forEach((l, i) => doc.text(l, M + 4, ly2 + 12 + i * 4));
+        ly2 += bh;
+      }
+      y = Math.max(totEnd, ly2) + 8;
+    }
+
+    /* notes and terms */
+    const block = (title, text, size = 8.8) => {
+      if (!text || !text.trim()) return;
+      doc.setFontSize(size);
+      const lines = doc.splitTextToSize(safe(text.trim()), W - 2 * M);
+      need(10 + Math.min(lines.length, 6) * 4);
+      label(title, M, y); y += 6;
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(size); doc.setTextColor(...INK);
+      lines.forEach(l => { need(4.2); doc.text(l, M, y); y += size * 0.45; });
+      y += 4;
+    };
+    block('Notes', d.notes, 9.2);
+    block(d.type === 'jobsheet' ? 'Job notes' : 'Terms & conditions', d.terms, 8.3);
+
+    if (d.type === 'quotation') {
+      need(26);
+      label('Acceptance', M, y); y += 6;
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8.8); doc.setTextColor(...INK);
+      doc.text('I accept this quotation and the terms above.', M, y); y += 13;
+      const fw = (W - 2 * M - 12) / 3;
+      ['Name', 'Signature', 'Date'].forEach((t, i) => {
+        const x = M + i * (fw + 6);
+        doc.setDrawColor(...GREY); doc.setLineWidth(0.25); doc.line(x, y, x + fw, y);
+        doc.setTextColor(...GREY); doc.setFontSize(8); doc.text(t, x, y + 4);
+      });
+      y += 8;
+    }
+    if (s.footerNote) {
+      need(10); y += 2;
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(...CHAR);
+      doc.text(safe(s.footerNote), W / 2, y, { align: 'center' });
+    }
+
+    /* footer on every page */
+    const pages = doc.getNumberOfPages();
+    for (let p = 1; p <= pages; p++) {
+      doc.setPage(p);
+      watermark();
+      doc.setDrawColor(...LINE); doc.setLineWidth(0.25); doc.line(M, H - 15, W - M, H - 15);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(7.8); doc.setTextColor(...GREY);
+      doc.text(safe(`${s.companyName}  ·  ${[s.phone1, s.phone2].filter(Boolean).join(' / ')}`), M, H - 10.5);
+      doc.text(safe(`${d.number}  ·  Page ${p} of ${pages}`), W - M, H - 10.5, { align: 'right' });
+      doc.setFillColor(...CHAR); doc.rect(0, H - 5, W, 5, 'F');
+      doc.setFillColor(...ORANGE); doc.rect(22, H - 5, 40, 5, 'F');
+    }
+    doc.setProperties({ title: `${typeLabel} ${d.number}`, author: s.companyName, creator: 'Fox Motor Spares' });
+    return doc.output('blob');
   }
 
-  async function generateInvoicePdf(settings, customer, existing) {
-    const inv = existing.invoice;
-    const lines = existing.lineItems
-      .slice()
-      .sort((a, b) => a.sortOrder - b.sortOrder)
-      .map((l) => ({ description: l.description, quantity: l.quantity, unitPrice: l.unitPrice, lineTotal: l.lineTotal }));
-    return renderDocument({
-      settings, customer,
-      docTitle: "INVOICE",
-      docNumber: inv.invoiceNumber,
-      dateLabel: "Date", dateValue: fmtDate(inv.dateCreated),
-      secondDateLabel: "Due Date", secondDateValue: fmtDate(inv.dueDate),
-      lines,
-      subtotal: inv.subtotal, taxRatePercent: inv.taxRatePercent || 0, taxAmount: inv.taxAmount, total: inv.total,
-      amountPaid: inv.amountPaid,
-      notes: inv.notes,
-      fileNamePrefix: "Invoice"
-    });
-  }
-
-  window.FoxPdf = { generateQuotationPdf, generateInvoicePdf };
+  return { build };
 })();

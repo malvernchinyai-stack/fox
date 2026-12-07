@@ -2,14 +2,14 @@
   "id": "/fox/",
   "name": "Fox Motor Spares",
   "short_name": "Fox Spares",
-  "description": "Offline quotations and invoices for Fox Motor Spares — motor spares, vehicle engines and gearboxes.",
+  "description": "Offline quotations, invoices and job sheets for Fox Motor Spares — motor spares, vehicle engines and gearboxes.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "display_override": ["window-controls-overlay", "standalone"],
-  "orientation": "portrait-primary",
+  "orientation": "any",
   "background_color": "#FAFAFA",
-  "theme_color": "#EE5D03",
+  "theme_color": "#0D0D0D",
   "lang": "en",
   "dir": "ltr",
   "categories": ["business", "productivity", "finance"],
@@ -23,15 +23,21 @@
   ],
   "shortcuts": [
     {
-      "name": "New Quotation",
-      "short_name": "New Quote",
-      "url": "./index.html#/quotations/new",
+      "name": "New quotation",
+      "short_name": "Quotation",
+      "url": "./index.html#/new/quotation",
       "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
     },
     {
-      "name": "New Invoice",
-      "short_name": "New Invoice",
-      "url": "./index.html#/invoices/new",
+      "name": "New invoice",
+      "short_name": "Invoice",
+      "url": "./index.html#/new/invoice",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "New job sheet",
+      "short_name": "Job sheet",
+      "url": "./index.html#/new/jobsheet",
       "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }]
     }
   ]
